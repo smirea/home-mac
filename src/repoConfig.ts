@@ -124,12 +124,6 @@ export const repoConfig: Record<string, RepoConfig> = {
 	decideroo: nodeClientServer({
 		subdomain: 'decideroo',
 	}),
-	hanabi: nodeClientServer({
-		subdomain: 'hanabi',
-		runtimeEnv: {
-			DATABASE_URL: '/data/hanabi.sqlite',
-		},
-	}),
 	vitals: nodeClientServer({
 		subdomain: 'vitals',
 		healthPath: '/',
@@ -141,17 +135,6 @@ export const repoConfig: Record<string, RepoConfig> = {
 	}),
 	'travel-surfing-planner': bunServer({
 		subdomain: 'surf-in-september',
-	}),
-	'phantom-ink': bunWorkspaceServer({
-		subdomain: 'phantom-ink',
-		buildEnvKeys: ['PORT', 'UI_PORT', 'UI_URL', 'SERVER_URL'],
-		runtimeEnv: ({ hostname, containerPort }) => ({
-			DATABASE_URL: '/data/phantom-ink.sqlite',
-			PORT: String(containerPort),
-			SERVER_URL: `https://${hostname}`,
-			UI_PORT: String(containerPort),
-			UI_URL: `https://${hostname}`,
-		}),
 	}),
 };
 

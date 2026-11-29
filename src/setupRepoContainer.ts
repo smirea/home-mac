@@ -114,6 +114,8 @@ Commands:
                            (--cache-only: just the cache; --builder: the whole cache; --skip-builder)
   status                   List containers and apps
   disable|enable --name <app>  Stop an app and keep it stopped, or allow it again
+  remove --name <app>      Take an app off this Mac for good: its container, LaunchAgent and tunnel
+                           route. Its data directory is kept.
 
 Repos are listed in src/repoConfig.ts.`);
 	process.exit(0);
@@ -131,6 +133,8 @@ if (cli.command === 'deploy') {
 	await setAppDisabledFromCli(cli, true);
 } else if (cli.command === 'enable') {
 	await setAppDisabledFromCli(cli, false);
+} else if (cli.command === 'remove') {
+	await removeAppFromCli(cli);
 } else if (cli.command === 'status') {
 	await status();
 } else {
@@ -320,6 +324,33 @@ async function setAppDisabledFromCli(cli: Cli, disabled: boolean) {
 	await ensureContainerRuntime();
 	await installAppLaunchAgent(name);
 	console.log(`Enabled ${name}; its LaunchAgent is starting it`);
+}
+
+// For an app that moved elsewhere. The data directory stays: it is the only copy of what the app stored here.
+async function removeAppFromCli(cli: Cli) {
+	await ensureBaseDirs();
+	const name = sanitizeName(option(cli, 'name') ?? cli.positionals[0] ?? '');
+	const state = await readState();
+	const app = state.apps[name];
+	if (!app) throw new Error(`No app named ${name || '(missing --name)'} in ${statePath}`);
+
+	const label = appLaunchAgentLabel(name);
+	const plist = path.join(launchAgentsDir, `${label}.plist`);
+	run('launchctl', ['bootout', `gui/${process.getuid?.()}/${label}`], { allowFailure: true });
+	run('launchctl', ['disable', `gui/${process.getuid?.()}/${label}`], { allowFailure: true });
+	if (existsSync(plist)) run('trash', [plist], { allowFailure: true });
+	run('container', ['delete', '--force', app.containerName], { allowFailure: true });
+
+	await withRouterLock(async () => {
+		const current = await readState();
+		delete current.apps[name];
+		await writeState(current);
+		const tunnel = await ensureTunnelInState(current, appTunnelName(app));
+		if (await writeCloudflaredRouterConfig(current, tunnel)) await recreateCloudflaredRouter(tunnel);
+	});
+	console.log(
+		`Removed ${name}: its container, LaunchAgent and tunnel route are gone. Its data stays in ${app.dataDir}`,
+	);
 }
 
 async function waitForBootStaggerSlot(name: string, appNames: string[]) {
