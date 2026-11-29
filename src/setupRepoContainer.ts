@@ -160,7 +160,7 @@ function parseCli(argv: string[]): Cli {
 		options.set(key, [...(options.get(key) ?? []), value]);
 	}
 
-	const commands = new Set(['deploy', 'start', 'refresh-router', 'cleanup', 'status', 'disable', 'enable']);
+	const commands = new Set(['deploy', 'start', 'refresh-router', 'cleanup', 'status', 'disable', 'enable', 'remove']);
 	const command = options.has('status') ? 'status' : commands.has(positionals[0]) ? positionals.shift()! : 'deploy';
 	return { command, positionals, options };
 }
