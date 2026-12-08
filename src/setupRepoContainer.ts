@@ -1353,13 +1353,29 @@ function appLaunchAgentLabel(name: string) {
 }
 
 async function installCleanupLaunchAgent() {
-	const label = 'lol.stf.repo-containers.cleanup';
+	const bun = which('bun') || process.execPath;
+	await installLaunchAgent(
+		'lol.stf.repo-containers.cleanup',
+		plistDocument('lol.stf.repo-containers.cleanup', [bun, scriptPath, 'cleanup', '--cache-only'], {
+			startInterval: 3600,
+			stdout: path.join(logsDir, 'cleanup.stdout.log'),
+			stderr: path.join(logsDir, 'cleanup.stderr.log'),
+		}),
+	);
+	// Was a crontab line; writing a crontab on a fresh Mac blocks on a GUI consent prompt, launchd does not.
+	await installLaunchAgent(
+		'lol.stf.repo-containers.cleanup-weekly',
+		plistDocument('lol.stf.repo-containers.cleanup-weekly', [bun, scriptPath, 'cleanup', '--builder'], {
+			runAtLoad: false,
+			calendar: { Weekday: 0, Hour: 23, Minute: 0 },
+			stdout: path.join(logsDir, 'cleanup-weekly.stdout.log'),
+			stderr: path.join(logsDir, 'cleanup-weekly.stderr.log'),
+		}),
+	);
+}
+
+async function installLaunchAgent(label: string, plist: string) {
 	const plistPath = path.join(launchAgentsDir, `${label}.plist`);
-	const plist = plistDocument(label, [which('bun') || process.execPath, scriptPath, 'cleanup', '--cache-only'], {
-		startInterval: 3600,
-		stdout: path.join(logsDir, 'cleanup.stdout.log'),
-		stderr: path.join(logsDir, 'cleanup.stderr.log'),
-	});
 	const existing = await readFile(plistPath, 'utf8').catch(() => '');
 	const service = `gui/${process.getuid?.()}/${label}`;
 	if (existing === plist && run('launchctl', ['print', service], { capture: true, allowFailure: true }).status === 0) {
@@ -1375,12 +1391,19 @@ function plistDocument(
 	args: string[],
 	options: {
 		keepAlive?: boolean;
+		runAtLoad?: boolean;
 		startInterval?: number;
+		calendar?: Record<'Weekday' | 'Hour' | 'Minute', number>;
 		stdout: string;
 		stderr: string;
 	},
 ) {
 	const argXml = args.map(arg => `		<string>${escapeXml(arg)}</string>`).join('\n');
+	const calendarXml = options.calendar
+		? `\t<key>StartCalendarInterval</key>\n\t<dict>\n${Object.entries(options.calendar)
+				.map(([key, value]) => `\t\t<key>${key}</key>\n\t\t<integer>${value}</integer>\n`)
+				.join('')}\t</dict>\n`
+		: '';
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -1392,8 +1415,8 @@ function plistDocument(
 ${argXml}
 	</array>
 	<key>RunAtLoad</key>
-	<true/>
-${options.keepAlive ? '\t<key>KeepAlive</key>\n\t<true/>\n' : ''}${options.startInterval ? `\t<key>StartInterval</key>\n\t<integer>${options.startInterval}</integer>\n` : ''}	<key>WorkingDirectory</key>
+	<${options.runAtLoad === false ? 'false' : 'true'}/>
+${options.keepAlive ? '\t<key>KeepAlive</key>\n\t<true/>\n' : ''}${options.startInterval ? `\t<key>StartInterval</key>\n\t<integer>${options.startInterval}</integer>\n` : ''}${calendarXml}	<key>WorkingDirectory</key>
 	<string>${escapeXml(scriptDir)}</string>
 	<key>StandardOutPath</key>
 	<string>${escapeXml(options.stdout)}</string>
