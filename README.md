@@ -81,7 +81,9 @@ Runtime state, generated build contexts, app data, and router config live under:
 
 Builder cleanup runs after every build attempt and hourly through the
 `lol.stf.repo-containers.cleanup` LaunchAgent, installed automatically by deployment.
-It prunes unused BuildKit cache toward 2 GB and trims the builder's virtual disk to
+`lol.stf.repo-containers.cleanup-weekly` (Sundays 23:00, installed alongside it) runs the
+full `cleanup --builder`: unused repo images plus all unused builder cache. It
+prunes unused BuildKit cache toward 2 GB and trims the builder's virtual disk to
 return freed blocks to macOS. Cache used by active builds is preserved, so 2 GB is
 a cleanup target, not a hard disk limit. Running app containers and their data are
 unaffected. Evicted layers are rebuilt when needed.
@@ -91,7 +93,7 @@ removes its route, and turns off its LaunchAgent; deploys of a disabled app fail
 `setup-repo-container enable --name <app>`. Enabled apps start at boot 30s after boot, 5s apart.
 
 Run `setup-repo-container cleanup --install` to clean up now and install the hourly
-job on an existing machine. Ordinary `cleanup` removes unused repo images and
+and weekly jobs on an existing machine. Ordinary `cleanup` removes unused repo images and
 prunes builder cache; `--builder` clears all unused builder cache, and
 `--skip-builder` keeps it. The hourly job uses `--cache-only` to avoid removing an
 image between its build and container creation. Cleanup failures are reported in
