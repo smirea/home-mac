@@ -228,12 +228,15 @@ async function deploy(cli: Cli) {
 	await writeNginxConfig(buildContextDir, config.container);
 	await writeContainerfile(containerfilePath, config.container, requiredEnv);
 	try {
+		ensureBuilderRunning();
 		run('container', ['build', '-f', containerfilePath, '-t', image, buildContextDir]);
 	} finally {
 		try {
 			pruneBuilderCache();
 		} catch (error) {
 			console.warn(`Builder cleanup failed; hourly cleanup will retry: ${error}`);
+		} finally {
+			stopBuilderIfIdle();
 		}
 	}
 
@@ -381,19 +384,48 @@ async function cleanupFromCli(cli: Cli) {
 
 	const deletedImages = pruneUnusedRepoImages();
 	if (option(cli, 'skip-builder') !== 'true') {
-		pruneBuilderCache(option(cli, 'builder') === 'true' ? 0 : 2048);
+		const fullWipe = option(cli, 'builder') === 'true';
+		pruneBuilderCache(fullWipe ? 0 : 2048, { startIfStopped: fullWipe });
 	}
 
 	console.log(`Deleted ${deletedImages} unused repo image${deletedImages === 1 ? '' : 's'}`);
 }
 
-function pruneBuilderCache(keepStorageMb = 2048) {
+function ensureBuilderRunning() {
+	const builder = readContainers().find(container => container.configuration?.id === 'buildkit');
+	if (builder && builder.status?.state !== 'running') {
+		run('container', ['builder', 'start']);
+	}
+}
+
+function isContainerBuildRunning() {
+	const result = spawnSync('ps', ['-axo', 'command='], { encoding: 'utf8' });
+	if (result.status !== 0) return false;
+	return result.stdout.split('\n').some(line => /\bcontainer\s+build\b/.test(line));
+}
+
+function stopBuilderIfIdle() {
+	const builder = readContainers().find(container => container.configuration?.id === 'buildkit');
+	if (!builder || builder.status?.state !== 'running') return;
+	// Avoid interrupting a concurrent `container build`.
+	if (isContainerBuildRunning()) return;
+	run('container', ['builder', 'stop'], { allowFailure: true });
+}
+
+function pruneBuilderCache(keepStorageMb = 2048, options: { startIfStopped?: boolean } = {}) {
 	const builder = readContainers().find(container => container.configuration?.id === 'buildkit');
 	if (!builder) return;
-	if (builder.status?.state !== 'running') run('container', ['builder', 'start']);
-	// BuildKit preserves records used by active builds; trimming returns freed VM blocks to macOS.
-	run('container', ['exec', 'buildkit', 'buildctl', 'prune', '--all', '--keep-storage', String(keepStorageMb)]);
-	run('container', ['exec', 'buildkit', 'fstrim', '/']);
+	if (builder.status?.state !== 'running') {
+		if (!options.startIfStopped) return;
+		run('container', ['builder', 'start']);
+	}
+	try {
+		// BuildKit preserves records used by active builds; trimming returns freed VM blocks to macOS.
+		run('container', ['exec', 'buildkit', 'buildctl', 'prune', '--all', '--keep-storage', String(keepStorageMb)]);
+		run('container', ['exec', 'buildkit', 'fstrim', '/']);
+	} finally {
+		stopBuilderIfIdle();
+	}
 }
 
 async function status() {

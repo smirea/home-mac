@@ -83,8 +83,10 @@ Builder cleanup runs after every build attempt and hourly through the
 `lol.stf.repo-containers.cleanup` LaunchAgent, installed automatically by deployment.
 `lol.stf.repo-containers.cleanup-weekly` (Sundays 23:00, installed alongside it) runs the
 full `cleanup --builder`: unused repo images plus all unused builder cache. It
-prunes unused BuildKit cache toward 2 GB and trims the builder's virtual disk to
-return freed blocks to macOS. Cache used by active builds is preserved, so 2 GB is
+prunes unused BuildKit cache toward 2 GB, trims the builder's virtual disk to
+return freed blocks to macOS, and stops the `buildkit` VM when no build is running so it
+doesn't hold ~2 GiB of RAM while idle. The hourly `--cache-only` check skips booting
+`buildkit` when it is already stopped. Cache used by active builds is preserved, so 2 GB is
 a cleanup target, not a hard disk limit. Running app containers and their data are
 unaffected. Evicted layers are rebuilt when needed.
 
