@@ -1,5 +1,7 @@
 # home-mac
 
+> **Retired on 2026-12-25.** Nothing here runs anymore. hanabi and phantom-ink moved to Cloudflare; decideroo, vitals, travel-surfing-planner and `mac.stf.lol` are offline. Saved app data is in `~/home-mac-archive` on devbox. The rest of this file describes how it used to work.
+
 Control-plane server for this Mac. It exposes `mac.stf.lol` and lets GitHub Actions notify the machine to redeploy configured personal repo containers.
 
 ## Server
