@@ -1300,15 +1300,11 @@ async function stopHostRouter() {
 }
 
 async function verifyApp(app: AppState, container: ContainerConfig) {
-	if (!app.containerIp) throw new Error(`Missing container IP for ${app.name}`);
-	run('curl', [
-		'--fail',
-		'--silent',
-		'--show-error',
-		'--noproxy',
-		'*',
-		`http://127.0.0.1:${app.hostPort}${container.healthPath}`,
-	]);
+	// Checked from inside: on this Mac the published port resets connections, and macOS can keep launchd's
+	// processes off the container network.
+	const url = `http://127.0.0.1:${app.containerPort}${container.healthPath}`;
+	const check = `const r = await fetch('${url}'); if (!r.ok) throw new Error('${url} answered ' + r.status)`;
+	run('container', ['exec', app.containerName, 'bun', '-e', check]);
 	const external = await fetchWithTimeout(`https://${app.hostname}`, 8000);
 	if (!external.ok) {
 		console.warn(`External Cloudflare check failed for https://${app.hostname}: ${external.error}`);
