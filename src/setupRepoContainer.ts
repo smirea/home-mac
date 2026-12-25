@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 
 import { lstat, mkdir, readFile, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { accessSync, constants, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { homedir, uptime } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { plistDocument } from './plist.ts';
 import { repoConfig, type ContainerConfig, type RepoConfig } from './repoConfig.ts';
 
 type Cli = {
@@ -265,7 +266,7 @@ async function deploy(cli: Cli) {
 	await writeState(state);
 
 	await recreateContainer(state.apps[name], runtimeEnvPath);
-	await startApp(state.apps[name]);
+	await startContainer(state.apps[name].containerName);
 	await refreshContainerRoute(name, true, option(cli, 'defer-router-restart') !== 'true');
 	await ensureCloudflareDns(hostname, domain, tunnel);
 	await installAppLaunchAgent(name);
@@ -290,7 +291,7 @@ async function startFromCli(cli: Cli) {
 	}
 	await waitForBootStaggerSlot(name, enabledAppNames(state));
 	await ensureContainerRuntime();
-	await startApp(app);
+	await startContainer(app.containerName);
 	await refreshContainerRoute(name, false);
 }
 
@@ -490,15 +491,8 @@ function ensureCommand(command: string) {
 }
 
 function which(command: string) {
-	const paths = (process.env.PATH ?? '').split(':').filter(Boolean);
-	for (const directory of paths) {
-		const candidate = path.join(directory, command);
-		try {
-			accessSync(candidate, constants.X_OK);
-			return candidate;
-		} catch {}
-	}
-	return '';
+	// PATH is passed because this script extends it after startup.
+	return Bun.which(command, { PATH: process.env.PATH });
 }
 
 async function resolveRepoInfo(repo: string) {
@@ -963,28 +957,6 @@ async function recreateContainer(app: AppState, runtimeEnvPath: string) {
 	]);
 }
 
-async function startApp(app: AppState) {
-	const running = run('container', ['list', '--quiet'], {
-		capture: true,
-		allowFailure: true,
-	}).stdout;
-	if (running.split(/\s+/).includes(app.containerName)) return;
-
-	const result = run('container', ['start', app.containerName], {
-		capture: true,
-		allowFailure: true,
-	});
-	if (result.status !== 0) {
-		const refreshed = run('container', ['list', '--quiet'], {
-			capture: true,
-			allowFailure: true,
-		}).stdout;
-		if (!refreshed.split(/\s+/).includes(app.containerName)) {
-			throw new Error(result.stderr || `Failed to start ${app.containerName}`);
-		}
-	}
-}
-
 // Every app's launchd starter refreshes routes; when the container network changes they all race to
 // recreate the shared router container, so state updates and router restarts run one at a time.
 async function refreshContainerRoute(name: string, force: boolean, restartRouter = true) {
@@ -1052,28 +1024,25 @@ function isContainerRunning(containerName: string) {
 	return running.split(/\s+/).includes(containerName);
 }
 
-function readContainers(): ContainerListEntry[] {
-	const result = spawnSync('container', ['list', '--all', '--format', 'json'], {
-		env: { ...process.env },
-		encoding: 'utf8',
-		maxBuffer: 1024 * 1024 * 50,
-	});
-	if (result.status !== 0) {
-		throw new Error(`container list failed\n${result.error ?? result.stderr ?? ''}`);
-	}
-	return JSON.parse(result.stdout || '[]') as ContainerListEntry[];
+function readContainers() {
+	return containerList<ContainerListEntry>('list', '--all');
 }
 
-function readImages(): ImageListEntry[] {
-	const result = spawnSync('container', ['image', 'list', '--format', 'json'], {
+function readImages() {
+	return containerList<ImageListEntry>('image', 'list');
+}
+
+function containerList<T>(...args: string[]): T[] {
+	const result = spawnSync('container', [...args, '--format', 'json'], {
 		env: { ...process.env },
 		encoding: 'utf8',
 		maxBuffer: 1024 * 1024 * 50,
 	});
 	if (result.status !== 0) {
-		throw new Error(`container image list failed\n${result.error ?? result.stderr ?? ''}`);
+		const command = args.filter(arg => !arg.startsWith('-')).join(' ');
+		throw new Error(`container ${command} failed\n${result.error ?? result.stderr ?? ''}`);
 	}
-	return JSON.parse(result.stdout || '[]') as ImageListEntry[];
+	return JSON.parse(result.stdout || '[]') as T[];
 }
 
 function pruneUnusedRepoImages() {
@@ -1340,25 +1309,18 @@ async function verifyApp(app: AppState, container: ContainerConfig) {
 		'*',
 		`http://127.0.0.1:${app.hostPort}${container.healthPath}`,
 	]);
-	const external = await fetchWithTimeout(`https://${app.hostname}`, { timeoutMs: 8000 });
+	const external = await fetchWithTimeout(`https://${app.hostname}`, 8000);
 	if (!external.ok) {
 		console.warn(`External Cloudflare check failed for https://${app.hostname}: ${external.error}`);
 	}
 }
 
-async function fetchWithTimeout(url: string, options: { headers?: Record<string, string>; timeoutMs: number }) {
-	const controller = new AbortController();
-	const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+async function fetchWithTimeout(url: string, timeoutMs: number) {
 	try {
-		const response = await fetch(url, {
-			headers: options.headers,
-			signal: controller.signal,
-		});
+		const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
 		return { ok: response.status < 500, error: `HTTP ${response.status}` };
 	} catch (error) {
 		return { ok: false, error: String(error) };
-	} finally {
-		clearTimeout(timer);
 	}
 }
 
@@ -1370,6 +1332,7 @@ async function installAppLaunchAgent(name: string) {
 	const plistPath = path.join(launchAgentsDir, `${label}.plist`);
 	const plist = plistDocument(label, [bun, scriptPath, 'start', '--name', name], {
 		startInterval: 60,
+		workingDirectory: scriptDir,
 		stdout: path.join(logsDir, `${name}.starter.stdout.log`),
 		stderr: path.join(logsDir, `${name}.starter.stderr.log`),
 	});
@@ -1390,6 +1353,7 @@ async function installCleanupLaunchAgent() {
 		'lol.stf.repo-containers.cleanup',
 		plistDocument('lol.stf.repo-containers.cleanup', [bun, scriptPath, 'cleanup', '--cache-only'], {
 			startInterval: 3600,
+			workingDirectory: scriptDir,
 			stdout: path.join(logsDir, 'cleanup.stdout.log'),
 			stderr: path.join(logsDir, 'cleanup.stderr.log'),
 		}),
@@ -1400,6 +1364,7 @@ async function installCleanupLaunchAgent() {
 		plistDocument('lol.stf.repo-containers.cleanup-weekly', [bun, scriptPath, 'cleanup', '--builder'], {
 			runAtLoad: false,
 			calendar: { Weekday: 0, Hour: 23, Minute: 0 },
+			workingDirectory: scriptDir,
 			stdout: path.join(logsDir, 'cleanup-weekly.stdout.log'),
 			stderr: path.join(logsDir, 'cleanup-weekly.stderr.log'),
 		}),
@@ -1416,47 +1381,6 @@ async function installLaunchAgent(label: string, plist: string) {
 	await writeFile(plistPath, plist);
 	run('launchctl', ['bootout', `gui/${process.getuid?.()}`, plistPath], { allowFailure: true });
 	run('launchctl', ['bootstrap', `gui/${process.getuid?.()}`, plistPath]);
-}
-
-function plistDocument(
-	label: string,
-	args: string[],
-	options: {
-		keepAlive?: boolean;
-		runAtLoad?: boolean;
-		startInterval?: number;
-		calendar?: Record<'Weekday' | 'Hour' | 'Minute', number>;
-		stdout: string;
-		stderr: string;
-	},
-) {
-	const argXml = args.map(arg => `		<string>${escapeXml(arg)}</string>`).join('\n');
-	const calendarXml = options.calendar
-		? `\t<key>StartCalendarInterval</key>\n\t<dict>\n${Object.entries(options.calendar)
-				.map(([key, value]) => `\t\t<key>${key}</key>\n\t\t<integer>${value}</integer>\n`)
-				.join('')}\t</dict>\n`
-		: '';
-	return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>${escapeXml(label)}</string>
-	<key>ProgramArguments</key>
-	<array>
-${argXml}
-	</array>
-	<key>RunAtLoad</key>
-	<${options.runAtLoad === false ? 'false' : 'true'}/>
-${options.keepAlive ? '\t<key>KeepAlive</key>\n\t<true/>\n' : ''}${options.startInterval ? `\t<key>StartInterval</key>\n\t<integer>${options.startInterval}</integer>\n` : ''}${calendarXml}	<key>WorkingDirectory</key>
-	<string>${escapeXml(scriptDir)}</string>
-	<key>StandardOutPath</key>
-	<string>${escapeXml(options.stdout)}</string>
-	<key>StandardErrorPath</key>
-	<string>${escapeXml(options.stderr)}</string>
-</dict>
-</plist>
-`;
 }
 
 async function readState(): Promise<State> {
@@ -1530,15 +1454,6 @@ function expandHome(value: string) {
 	if (value === '~') return home;
 	if (value.startsWith('~/')) return path.join(home, value.slice(2));
 	return value;
-}
-
-function escapeXml(value: string) {
-	return value
-		.replaceAll('&', '&amp;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll('"', '&quot;')
-		.replaceAll("'", '&apos;');
 }
 
 function run(

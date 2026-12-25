@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { plistDocument } from './plist.ts';
 
 const home = homedir();
 const repoDir = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -77,41 +78,6 @@ run('launchctl', ['kickstart', '-k', `gui/${uid}/${watchdogLabel}`]);
 console.log(`Installed ${label} at ${plistPath}`);
 console.log(`Installed ${watchdogLabel} at ${watchdogPlistPath}`);
 
-function plistDocument(
-	plistLabel: string,
-	args: string[],
-	options: {
-		keepAlive: boolean;
-		stderr: string;
-		stdout: string;
-		startInterval?: number;
-		workingDirectory: string;
-	},
-) {
-	const argXml = args.map(arg => `		<string>${escapeXml(arg)}</string>`).join('\n');
-	return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>${escapeXml(plistLabel)}</string>
-	<key>ProgramArguments</key>
-	<array>
-${argXml}
-	</array>
-	<key>RunAtLoad</key>
-	<true/>
-${options.keepAlive ? '\t<key>KeepAlive</key>\n\t<true/>\n' : ''}${options.startInterval ? `\t<key>StartInterval</key>\n\t<integer>${options.startInterval}</integer>\n` : ''}	<key>WorkingDirectory</key>
-	<string>${escapeXml(options.workingDirectory)}</string>
-	<key>StandardOutPath</key>
-	<string>${escapeXml(options.stdout)}</string>
-	<key>StandardErrorPath</key>
-	<string>${escapeXml(options.stderr)}</string>
-</dict>
-</plist>
-`;
-}
-
 function which(command: string) {
 	const result = spawnSync('which', [command], { encoding: 'utf8' });
 	return result.status === 0 ? result.stdout.trim() : '';
@@ -127,13 +93,4 @@ function run(command: string, args: string[], options: { allowFailure?: boolean 
 
 function shellQuote(value: string) {
 	return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
-function escapeXml(value: string) {
-	return value
-		.replaceAll('&', '&amp;')
-		.replaceAll('<', '&lt;')
-		.replaceAll('>', '&gt;')
-		.replaceAll('"', '&quot;')
-		.replaceAll("'", '&apos;');
 }
